@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "narez"
+version = "0.1.0"
+description = "Нарезка стримов на вертикальные клипы 9:16 с фейскамом в углу и субтитрами"
+requires-python = ">=3.10"
+dependencies = [
+    "faster-whisper>=1.0",
+    "yt-dlp>=2024.1",
+    "opencv-python-headless>=4.8",
+    "numpy>=1.24",
+    "Pillow>=10.0",
+    "imageio-ffmpeg>=0.4",
+]
+
+[project.scripts]
+narez = "narez.cli:main"
+
+[tool.setuptools]
+packages = ["narez"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

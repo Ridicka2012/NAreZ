@@ -1,0 +1,16 @@
+# рабочие каталоги
+clips/
+downloads/
+.narez-work/
+demo/*.mp4
+.cache/
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
