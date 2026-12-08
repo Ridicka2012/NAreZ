@@ -129,16 +129,26 @@ python -m narez "https://www.youtube.com/watch?v=9D4ZnA1vRAY" \
 Самый удобный путь, если файл большой: чат режет по 25 МБ, а GitHub — нет.
 
 ```bash
-./scripts/prepare_upload.sh gta6.mp4        # сожмёт до 720p и порежет на части <=90 МБ
+./scripts/prepare_upload.sh gta6.mp4        # 720p + части по 24 МБ (для загрузки в браузере)
+./scripts/prepare_upload.sh gta6.mp4 90     # или части по 90 МБ (если заливаешь через git)
 ```
 
-Скрипт создаст папку `upload_gta6/` с файлами `part_aa`, `part_ab`, … (обычно 3–6 штук
-на часовое видео). Дальше:
+Скрипт создаст папку `upload_gta6/` с файлами `part_aa`, `part_ab`, … Дальше два пути:
 
-1. На GitHub: **New repository** → имя `gta6-raw` → **Public** → Create.
-2. На странице репозитория: **Add file → Upload files** → перетащить **все** `part_*`
-   сразу (GitHub принимает до 100 МБ на файл, несколько файлов за раз — можно).
-3. Написать мне имя репозитория — я склонирую и склею сам:
+**Вариант A — без git, через браузер.** На GitHub: **New repository** → имя `gta6-raw` →
+**Public** → Create. Затем **Add file → Upload files** → перетащить **все** `part_*` сразу
+(браузер GitHub принимает до 25 МБ на файл, поэтому и режем по 24 МБ).
+
+**Вариант B — одной командой, если стоит git:**
+
+```bash
+cd upload_gta6
+git init -q && git add part_*
+git -c user.name=me -c user.email=me@me commit -qm raw
+git push https://github.com/<логин>/gta6-raw.git HEAD:main
+```
+
+В обоих случаях дальше напиши мне имя репозитория — я склонирую и склею сам:
 
 ```bash
 git clone --depth 1 https://github.com/<твой-логин>/gta6-raw
@@ -146,16 +156,9 @@ git clone --depth 1 https://github.com/<твой-логин>/gta6-raw
 python -m narez source_720p.mp4 -o clips_gta6 --count 8 --lang ru
 ```
 
-Если у тебя стоит git, можно вообще без браузера:
-
-```bash
-cd upload_gta6 && git init -q && git add part_* \
-  && git -c user.name=me -c user.email=me@me commit -qm raw \
-  && git push https://github.com/<логин>/gta6-raw.git HEAD:main
-```
-
-Ограничения GitHub: 100 МБ на файл (без LFS) — поэтому части по 90 МБ; репозиторий
-лучше публичный, тогда мне хватит `git clone` без авторизации.
+Ограничения GitHub: 25 МБ на файл при загрузке через браузер и 100 МБ при `git push`
+(без LFS) — отсюда и два размера частей. Репозиторий лучше публичный: тогда мне хватит
+обычного `git clone` без авторизации.
 
 ## Как передать большое видео (1 ГБ и больше)
 

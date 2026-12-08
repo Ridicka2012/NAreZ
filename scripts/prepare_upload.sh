@@ -3,12 +3,12 @@
 # чтобы файл можно было загрузить в GitHub через браузер (без git и без 40-МБ кусков).
 #
 # Использование:
-#   ./scripts/prepare_upload.sh gta6.mp4            # части по 90 МБ
-#   ./scripts/prepare_upload.sh gta6.mp4 60         # части по 60 МБ
+#   ./scripts/prepare_upload.sh gta6.mp4         # части по 24 МБ (загрузка через браузер)
+#   ./scripts/prepare_upload.sh gta6.mp4 90      # части по 90 МБ (загрузка через git push)
 set -euo pipefail
 
 SRC="${1:?укажи видео: ./scripts/prepare_upload.sh video.mp4 [размер_части_МБ]}"
-PART_MB="${2:-90}"
+PART_MB="${2:-24}"
 OUT_DIR="upload_$(basename "${SRC%.*}")"
 
 # ffmpeg: системный или из python-пакета imageio-ffmpeg
@@ -44,5 +44,10 @@ ls -lh part_* | awk '{print "   ", $9, $5}'
 cd ..
 
 echo
-echo "Загрузи в GitHub-репозиторий ВСЕ файлы из $OUT_DIR/ (перетащи мышкой в браузере)."
-echo "Я соберу их обратно командой:  cat part_* > source_720p.mp4"
+echo "Вариант A (браузер): создай репозиторий на GitHub и перетащи ВСЕ файлы из $OUT_DIR/"
+echo "            (браузер GitHub принимает до 25 МБ на файл, поэтому части по 24 МБ)."
+echo "Вариант B (git):      cd $OUT_DIR && git init -q && git add part_* && \\"
+echo "            git -c user.name=me -c user.email=me@me commit -qm raw && \\"
+echo "            git push https://github.com/<логин>/<репо>.git HEAD:main"
+echo
+echo "Я соберу их обратно:  ./scripts/join_parts.sh $OUT_DIR source_720p.mp4"
