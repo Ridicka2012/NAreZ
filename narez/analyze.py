@@ -82,12 +82,36 @@ def audio_features(audio: np.ndarray, sample_rate: int = 16000, hop: float = 0.2
 
 @dataclass
 class FaceTrack:
-    """Найденный «стример»: где он находится в кадре и насколько стабильно."""
-    box: tuple[int, int, int, int]        # x, y, w, h в пикселях исходника
+    """Найденный «герой»: где он в кадре и как двигается."""
+    box: tuple[int, int, int, int]        # x, y, w, h в пикселях исходника (медиана)
     corner: str = "bl"                    # bl / br / tl / tr / center
     confidence: float = 0.0               # доля кадров с найденным лицом
     movement: float = 0.0                 # среднее смещение бокса (доля кадра)
-    samples: list = field(default_factory=list)
+    samples: list = field(default_factory=list)      # [(t, box|None)]
+    timeline: list = field(default_factory=list)     # [(t, box|None)] — сглаженный трек
+    source: str = "face"                  # face или motion
+
+    @property
+    def found(self) -> int:
+        return sum(1 for _t, b in (self.timeline or self.samples) if b)
+
+    def box_at(self, t: float) -> tuple[int, int, int, int] | None:
+        """Бокс героя в момент t: линейная интерполяция ближайших Detected."""
+        tl = self.timeline or self.samples
+        if not tl:
+            return self.box
+        known = [(ts, b) for ts, b in tl if b]
+        if not known:
+            return None
+        if t <= known[0][0]:
+            return known[0][1]
+        if t >= known[-1][0]:
+            return known[-1][1]
+        for (t0, b0), (t1, b1) in zip(known, known[1:]):
+            if t0 <= t <= t1:
+                k = 0.0 if t1 <= t0 else (t - t0) / (t1 - t0)
+                return tuple(int(v0 + (v1 - v0) * k) for v0, v1 in zip(b0, b1))  # type: ignore[return-value]
+        return known[-1][1]
 
 
 @dataclass
@@ -97,6 +121,8 @@ class VideoFeatures:
     scene: np.ndarray
     face_rate: np.ndarray
     face: FaceTrack | None = None
+    salience: list = field(default_factory=list)   # [(t, (cx, cy))] центр движения
+    energy: np.ndarray | None = None               # (кадры, 9, 16) — карта движения
 
     @property
     def duration(self) -> float:
@@ -156,29 +182,51 @@ def _corner_of(cx: float, cy: float, w: int, h: int) -> str:
 
 def video_features(path: str, info: MediaInfo | None = None, fps: float | None = None,
                    sample_width: int = 360, detect_face: bool = True) -> VideoFeatures:
-    """Движение/смены сцен по прореженным кадрам + трек лица."""
+    """Движение/смены сцен по прореженным кадрам + трек героя."""
     info = info or probe(path)
     if fps is None:
         # длинные видео анализируем реже — иначе слишком долго
         fps = 3.0 if info.duration <= 900 else 2.0
-    motion, scene, face_rate = [], [], []
+
+    motion, scene = [], []
+    salience: list[tuple[float, tuple[float, float]]] = []
+    energy_rows: list[np.ndarray] = []
     prev = None
-    face_samples = []
+    GW, GH = 16, 9
 
     for t, frame in iter_frames(path, fps_sample=fps, width=sample_width, info=info):
         small = frame.astype(np.int16)
         if prev is None:
             motion.append(0.0)
             scene.append(0.0)
+            salience.append((t, (info.width / 2, info.height / 2)))
+            energy_rows.append(np.zeros((GH, GW), dtype=np.float32))
         else:
             diff = np.abs(small - prev)
             motion.append(float(np.mean(diff)) / 255.0)
             scene.append(float(np.mean(np.max(diff, axis=2) > 40)))
+            # «Центр тяжести» изменений — где происходит действие
+            weight = np.max(diff, axis=2).astype(np.float32)
+            total = float(weight.sum())
+            if total > 1e-3:
+                h, w = weight.shape
+                ys, xs = np.nonzero(weight > 25)
+                if len(xs) > 0:
+                    cx = float(xs.mean()) * info.width / w
+                    cy = float(ys.mean()) * info.height / h
+                else:
+                    cx, cy = info.width / 2, info.height / 2
+            else:
+                cx, cy = info.width / 2, info.height / 2
+            salience.append((t, (cx, cy)))
+            energy_rows.append(_energy_grid(diff, GW, GH))
         prev = small
-        face_rate.append(0.0)
+
+    face: FaceTrack | None = None
+    face_rate = np.zeros(len(motion), dtype=np.float32)
 
     if detect_face and len(motion) > 0:
-        log("ищу лицо стримера в кадре (может занять время)", "step")
+        log("ищу героя в кадре (может занять время)", "step")
         face_width = 480
         # На длинных видео не сканируем каждый кадр: хватает ~400 точек по всему таймлайну
         face_fps = min(1.0, fps, max(0.05, 400.0 / max(1.0, info.duration)))
@@ -188,43 +236,147 @@ def video_features(path: str, info: MediaInfo | None = None, fps: float | None =
         except Exception as exc:  # анализ лица не критичен
             log(f"поиск лица не удался: {exc}", "warn")
             samples = []
-        found = [(t, b) for t, b in samples if b]
-        if found and len(found) >= max(3, 0.15 * len(samples)):
-            boxes = np.array([b for _, b in found], dtype=np.float32)
-            cx = boxes[:, 0] + boxes[:, 2] / 2
-            cy = boxes[:, 1] + boxes[:, 3] / 2
-            med_w = float(np.median(boxes[:, 2]))
-            med_h = float(np.median(boxes[:, 3]))
-            # Стабильность: медианное отклонение центра относительно размера кадра
-            movement = float((np.median(np.abs(cx - np.median(cx))) + np.median(np.abs(cy - np.median(cy))))
-                             / max(1.0, info.width))
-            track = FaceTrack(
-                box=(int(np.median(boxes[:, 0])), int(np.median(boxes[:, 1])), int(med_w), int(med_h)),
-                corner=_corner_of(float(np.median(cx)), float(np.median(cy)), info.width, info.height),
-                confidence=len(found) / len(samples),
-                movement=movement,
-                samples=samples,
-            )
+
+        face = _build_face_track(samples, info)
+        if face is not None:
             for t, b in samples:
                 idx = int(round(t * fps))
                 if 0 <= idx < len(face_rate):
                     face_rate[idx] = 1.0 if b else 0.0
-            face = track
-        else:
-            face = None
-            if samples:
-                log("лицо в кадре не найдено — ролик будет без фейскама", "warn")
-    else:
-        face = None
+        elif samples:
+            log("лицо в кадре не найдено — вырежу героя по движению", "warn")
 
     hop = 1.0 / fps
     return VideoFeatures(
         hop=hop,
         motion=np.array(motion, dtype=np.float32),
         scene=np.array(scene, dtype=np.float32),
-        face_rate=np.array(face_rate, dtype=np.float32),
+        face_rate=face_rate,
         face=face,
+        salience=salience,
+        energy=np.array(energy_rows, dtype=np.float32) if energy_rows else None,
     )
+
+
+def _energy_grid(diff: np.ndarray, gw: int = 16, gh: int = 9) -> np.ndarray:
+    """Сжимает карту разницы кадров до сетки gh×gw (доля движения в ячейке)."""
+    d = np.max(diff, axis=2).astype(np.float32) / 255.0
+    h, w = d.shape
+    hh, ww = h // gh, w // gw
+    if hh < 1 or ww < 1:
+        return np.zeros((gh, gw), dtype=np.float32)
+    d = d[: hh * gh, : ww * gw].reshape(gh, hh, gw, ww).mean(axis=(1, 3))
+    peak = float(d.max())
+    return d / peak if peak > 1e-6 else d
+
+
+def _build_face_track(samples: list, info: MediaInfo) -> FaceTrack | None:
+    """Собирает сглаженный трек вокруг одного и того же (самого крупного) лица."""
+    found = [(t, b) for t, b in samples if b]
+    if not found or len(found) < max(3, 0.12 * len(samples)):
+        return None
+
+    boxes = np.array([b for _, b in found], dtype=np.float32)
+    areas = boxes[:, 2] * boxes[:, 3]
+    big = areas >= np.percentile(areas, 60)
+    ref_cx = float(np.median((boxes[:, 0] + boxes[:, 2] / 2)[big]))
+    ref_cy = float(np.median((boxes[:, 1] + boxes[:, 3] / 2)[big]))
+    ref_w = float(np.median(boxes[:, 2][big]))
+
+    # Отбрасываем лица на другом конце кадра (другие люди/ложные срабатывания)
+    keep = {}
+    for t, b in samples:
+        if not b:
+            keep[t] = None
+            continue
+        cx, cy = b[0] + b[2] / 2, b[1] + b[3] / 2
+        if abs(cx - ref_cx) < max(ref_w * 3.0, info.width * 0.08) and \
+           abs(cy - ref_cy) < max(ref_w * 3.0, info.height * 0.12):
+            keep[t] = b
+        else:
+            keep[t] = None
+
+    known_t = [t for t, b in keep.items() if b]
+    known_b = np.array([keep[t] for t in known_t], dtype=np.float32)
+    track_box = (int(np.median(known_b[:, 0])), int(np.median(known_b[:, 1])),
+                 int(np.median(known_b[:, 2])), int(np.median(known_b[:, 3])))
+
+    centers = np.array([(b[0] + b[2] / 2, b[1] + b[3] / 2) for b in known_b], dtype=np.float32)
+    movement = float((np.median(np.abs(centers[:, 0] - np.median(centers[:, 0])))
+                      + np.median(np.abs(centers[:, 1] - np.median(centers[:, 1])))) / max(1.0, info.width))
+    cx, cy = float(np.median(centers[:, 0])), float(np.median(centers[:, 1]))
+
+    timeline = [(t, keep[t]) for t in sorted(keep)]
+    return FaceTrack(
+        box=track_box,
+        corner=_corner_of(cx, cy, info.width, info.height),
+        confidence=len(known_t) / len(samples),
+        movement=movement,
+        samples=samples,
+        timeline=timeline,
+        source="face",
+    )
+
+
+def motion_track(salience: list, info: MediaInfo, box_frac: float = 0.42) -> FaceTrack | None:
+    """Фолбэк без лица: «герой» = область, где чаще всего происходит действие."""
+    if not salience:
+        return None
+    w = int(min(info.width, info.height) * box_frac)
+    h = w
+    centers = np.array([c for _t, c in salience], dtype=np.float32)
+    # Скользящее сглаживание центра, чтобы камера не дёргалась
+    kernel = np.ones(5, dtype=np.float32) / 5.0
+    sx = np.convolve(centers[:, 0], kernel, mode="same")
+    sy = np.convolve(centers[:, 1], kernel, mode="same")
+    timeline = []
+    for (t, _c), cx, cy in zip(salience, sx, sy):
+        x = int(max(0, min(info.width - w, cx - w / 2)))
+        y = int(max(0, min(info.height - h, cy - h / 2)))
+        timeline.append((t, (x, y, w, h)))
+    x0 = int(max(0, min(info.width - w, float(np.median(sx)) - w / 2)))
+    y0 = int(max(0, min(info.height - h, float(np.median(sy)) - h / 2)))
+    return FaceTrack(box=(x0, y0, w, h), confidence=1.0, timeline=timeline, source="motion")
+
+
+def focus_of(video: VideoFeatures, start: float, end: float, info: MediaInfo) -> tuple[float, float] | None:
+    """Куда смотреть кропу геймплея: самый «живой» участок кадра, кроме зоны героя."""
+    if video is None or video.energy is None or len(video.energy) == 0:
+        return None
+    hop = video.hop
+    i0 = max(0, int(start / hop))
+    i1 = min(len(video.energy), int(end / hop) + 1)
+    if i1 <= i0:
+        return None
+    energy = video.energy[i0:i1].mean(axis=0)  # (GH, GW)
+    gh, gw = energy.shape
+
+    hero = video.face
+    if hero is not None and hero.box:
+        hx, hy, hw, hh = hero.box
+        # запас с большим полем: фейскам часто «дышит»/двигается вокруг лица
+        pad = 1.5
+        x0 = (hx - hw * pad) / max(1, info.width) * gw
+        x1 = (hx + hw * (1 + pad)) / max(1, info.width) * gw
+        y0 = (hy - hh * pad) / max(1, info.height) * gh
+        y1 = (hy + hh * (1 + pad)) / max(1, info.height) * gh
+        masked = energy.copy()
+        masked[int(max(0, y0)):int(min(gh, np.ceil(y1))) + 1,
+               int(max(0, x0)):int(min(gw, np.ceil(x1))) + 1] = 0.0
+        if masked.sum() > 1e-4:
+            energy = masked
+
+    peak = float(energy.max())
+    if peak <= 1e-5:
+        return None
+    weights = np.where(energy >= peak * 0.55, energy, 0.0)
+    total = float(weights.sum())
+    if total <= 1e-6:
+        return None
+    ys, xs = np.mgrid[0:gh, 0:gw]
+    cx = float((weights * (xs + 0.5)).sum() / total) / gw * info.width
+    cy = float((weights * (ys + 0.5)).sum() / total) / gh * info.height
+    return cx, cy
 
 
 # ---------------------------------------------------------------- речь

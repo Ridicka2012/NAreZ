@@ -12,17 +12,20 @@ DEFAULT_FONT = "DejaVu Sans"
 @dataclass
 class CaptionStyle:
     font: str = DEFAULT_FONT
-    font_size: int = 78
+    font_size: int = 74
     primary: str = "&H00FFFFFF"      # обычный текст (BGR!)
     accent: str = "&H0000D7FF"       # активное слово (янтарный)
     outline: str = "&H00000000"
     outline_w: float = 5.0
     shadow: float = 1.5
-    margin_lr: int = 70
-    margin_v: int = 120
-    max_chars: int = 34
-    max_words: int = 6
+    margin_lr: int = 60
+    margin_v: int = 110          # отступ от низа кадра (субтитры внизу)
+    alignment: int = 2           # 2 = нижний центр (внизу кадра)
+    max_chars: int = 24
+    max_words: int = 4
     uppercase: bool = False
+    background: bool = True      # полупрозрачные подложки под словами
+    background_color: str = "&H73000000"   # чёрный, ~55% альфы
 
 
 def _ass_time(t: float) -> str:
@@ -60,11 +63,16 @@ def _chunk_words(words: list, style: CaptionStyle) -> list[list]:
 
 
 def build_ass(transcript: Transcript | None, duration: float, out_path: str,
-              style: CaptionStyle | None = None, y_center: float = 1300.0,
+              style: CaptionStyle | None = None, margin_v: int | None = None,
+              alignment: int | None = None,
               title: str = "", title_until: float = 3.0,
               play_w: int = 1080, play_h: int = 1920) -> str | None:
     """Пишет .ass файл. Возвращает путь либо None, если текста нет."""
     style = style or CaptionStyle()
+    if margin_v is not None:
+        style.margin_v = int(margin_v)
+    if alignment is not None:
+        style.alignment = int(alignment)
     words = []
     if transcript is not None and transcript.available():
         words = [w for w in transcript.words_between(0.0, duration) if w[2].strip()]
@@ -81,7 +89,7 @@ YCbCr Matrix: TV.709
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,{style.font},{style.font_size},{style.primary},{style.primary},{style.outline},&H64000000,-1,0,0,0,100,100,1,0,1,{style.outline_w},{style.shadow},2,{style.margin_lr},{style.margin_lr},{max(0, play_h - int(y_center))},1
+Style: Cap,{style.font},{style.font_size},{style.primary},{style.primary},{style.outline},&H64000000,-1,0,0,0,100,100,1,0,1,{style.outline_w},{style.shadow},{style.alignment},{style.margin_lr},{style.margin_lr},{style.margin_v},1
 Style: Title,{style.font},{int(style.font_size * 0.62)},&H00FFFFFF,&H00FFFFFF,&H00000000,&H78000000,-1,0,0,0,100,100,1,0,1,4,2,8,60,60,70,1
 
 [Events]
@@ -101,6 +109,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if len(chunk) == 1:
             start, end, token = chunk[0]
             text = _escape(token.upper() if style.uppercase else token)
+            if style.background:
+                text = f"{{\\bord14\\3c{style.background_color}}}{text}{{\\bord{style.outline_w}\\3c{style.outline}}}"
             events.append(
                 f"Dialogue: 0,{_ass_time(start)},{_ass_time(max(end, start + 0.35))},Cap,,0,0,0,,"
                 f"{{\\fad(60,0)}}{text}"
@@ -118,6 +128,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             parts = []
             for j, (_s, _e, token) in enumerate(chunk):
                 t = _escape(token.upper() if style.uppercase else token)
+                if style.background:
+                    t = f"{{\\bord14\\3c{style.background_color}}}{t}{{\\bord{style.outline_w}\\3c{style.outline}}}"
                 if j == i:
                     parts.append(f"{{\\c{style.accent}\\fscx106\\fscy106}}{t}{{\\c{style.primary}\\fscx100\\fscy100}}")
                 else:

@@ -30,13 +30,21 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-captions", action="store_true", help="не вставлять субтитры")
     p.add_argument("--no-facecam", action="store_true", help="не искать лицо, не двигать стримера")
     p.add_argument("--corner", default="br", choices=["br", "bl", "tr", "tl"],
-                   help="угол для фейскама, по умолчанию правый нижний (br)")
-    p.add_argument("--cam-size", type=int, default=300, help="размер фейскама в пикселях итогового кадра")
+                   help="угол для героя, по умолчанию правый нижний (br)")
+    p.add_argument("--cam-size", type=int, default=340, help="размер «пузыря» с героем, px (по умолчанию 340)")
+    p.add_argument("--look", default="chest", choices=["face", "chest", "full"],
+                   help="крупность кропа героя: face / chest (по умолчанию) / full")
+    p.add_argument("--captions-margin", type=int, default=110,
+                   help="отступ субтитров от низа кадра, px (по умолчанию 200)")
+    p.add_argument("--captions-top", action="store_true",
+                   help="поставить субтитры сверху (по умолчанию — внизу)")
+    p.add_argument("--game", default="fit", choices=["fit", "fill"],
+                   help="fit — геймплей целиком (по умолчанию); fill — кроп под 9:16 по центру действия")
     p.add_argument("--width", type=int, default=1080, help="ширина итогового видео (1080 = 9:16)")
     p.add_argument("--height", type=int, default=1920, help="высота итогового видео")
     p.add_argument("--crf", type=int, default=21, help="качество x264 (меньше = лучше, 21 по умолчанию)")
     p.add_argument("--preset", default="veryfast", help="пресет x264 (veryfast по умолчанию)")
-    p.add_argument("--font-size", type=int, default=78, help="размер шрифта субтитров")
+    p.add_argument("--font-size", type=int, default=74, help="размер шрифта субтитров")
     p.add_argument("--title", action="store_true",
                    help="показать заголовок-цитату в начале клипа (по умолчанию выключен)")
     p.add_argument("--start", default=None, help="ручной старт, если указан — анализ не нужен")
@@ -161,17 +169,28 @@ def cmd_run(args) -> int:
 
     layout = Layout(
         width=args.width, height=args.height, cam_corner=args.corner, cam_size=args.cam_size,
+        captions_margin=args.captions_margin,
+        captions_reserved=max(0, int(args.captions_margin * 1.6) + 200),
+        game_mode=args.game,
     )
     face = video.face if video is not None else None
     if face is not None:
-        log(f"стример найден: угол {face.corner}, стабильность {face.confidence:.0%}", "ok")
-        layout.cam_corner = args.corner
-    elif not args.no_facecam:
-        log("фейскам не найден — собираю без него", "warn")
+        log(f"герой найден: в кадре {face.corner}, стабильность {face.confidence:.0%}", "ok")
+    elif not args.no_facecam and video is not None and video.salience:
+        log("лицо не найдено — вырезаю героя по центру движухи", "warn")
+        from .analyze import motion_track
+
+        face = motion_track(video.salience, info)
+    if args.no_facecam:
+        face = None
+    if face is None:
+        log("герой не найден — собираю без «пузыря»", "warn")
 
     manifest = []
     base_name = os.path.splitext(os.path.basename(video_path))[0][:60]
     for i, clip in enumerate(clips, 1):
+        if args.game == "fill":
+            layout.hero_focus = _focus(video, clip, info)
         name = f"{base_name}_clip{i:02d}_{int(clip.duration)}s.mp4"
         out_path = os.path.join(out_dir, name)
         ass = None
@@ -180,11 +199,16 @@ def cmd_run(args) -> int:
             if seg.available():
                 ass = os.path.join(out_dir, name.replace(".mp4", ".ass"))
                 style = CaptionStyle(font_size=args.font_size)
-                build_ass(seg, clip.duration, ass, style=style, y_center=layout.captions_y,
-                          title=(_clip_title(seg) or clip.reason) if args.title else "")
+                build_ass(
+                    seg, clip.duration, ass, style=style,
+                    margin_v=layout.captions_margin,
+                    alignment=8 if args.captions_top else 2,
+                    title=(_clip_title(seg) or clip.reason) if args.title else "",
+                )
         render_clip(
             video_path, out_path, clip.start, clip.duration, info, layout,
             face=face, ass_path=ass, fonts_dir=fonts, crf=args.crf, preset=args.preset,
+            look=args.look,
         )
         size = os.path.getsize(out_path) if os.path.exists(out_path) else 0
         log(f"{name}  {fmt_time(clip.start)}–{fmt_time(clip.end)}  {human_size(size)}", "ok")
@@ -200,6 +224,13 @@ def cmd_run(args) -> int:
         print(json.dumps(manifest, ensure_ascii=False, indent=2))
     log(f"готово: {len(manifest)} клип(ов) в {out_dir}/", "ok")
     return 0
+
+
+def _focus(video, clip, info):
+    """Куда кропить геймплей под 9:16 — самый живой участок кадра, кроме зоны героя."""
+    from .analyze import focus_of
+
+    return focus_of(video, clip.start, clip.end, info)
 
 
 HYPE = ("ладно", "невозможно", "издеваетесь", "стоп", "что это", "как так",
