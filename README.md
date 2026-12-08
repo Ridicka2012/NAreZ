@@ -124,6 +124,39 @@ python -m narez "https://www.youtube.com/watch?v=9D4ZnA1vRAY" \
 если субтитры не нужны — `--no-captions`, если поймали не тот момент —
 прогоните с `--start 12:34 --end 13:10`.
 
+## Как передать большое видео через GitHub (без чата)
+
+Самый удобный путь, если файл большой: чат режет по 25 МБ, а GitHub — нет.
+
+```bash
+./scripts/prepare_upload.sh gta6.mp4        # сожмёт до 720p и порежет на части <=90 МБ
+```
+
+Скрипт создаст папку `upload_gta6/` с файлами `part_aa`, `part_ab`, … (обычно 3–6 штук
+на часовое видео). Дальше:
+
+1. На GitHub: **New repository** → имя `gta6-raw` → **Public** → Create.
+2. На странице репозитория: **Add file → Upload files** → перетащить **все** `part_*`
+   сразу (GitHub принимает до 100 МБ на файл, несколько файлов за раз — можно).
+3. Написать мне имя репозитория — я склонирую и склею сам:
+
+```bash
+git clone --depth 1 https://github.com/<твой-логин>/gta6-raw
+./scripts/join_parts.sh gta6-raw source_720p.mp4
+python -m narez source_720p.mp4 -o clips_gta6 --count 8 --lang ru
+```
+
+Если у тебя стоит git, можно вообще без браузера:
+
+```bash
+cd upload_gta6 && git init -q && git add part_* \
+  && git -c user.name=me -c user.email=me@me commit -qm raw \
+  && git push https://github.com/<логин>/gta6-raw.git HEAD:main
+```
+
+Ограничения GitHub: 100 МБ на файл (без LFS) — поэтому части по 90 МБ; репозиторий
+лучше публичный, тогда мне хватит `git clone` без авторизации.
+
 ## Как передать большое видео (1 ГБ и больше)
 
 Если файл не влезает в чат, есть три рабочих пути:
