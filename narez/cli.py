@@ -29,7 +29,7 @@ def _add_common(p: argparse.ArgumentParser) -> None:
                    help="модель распознавания faster-whisper: tiny/base/small/medium или путь к папке")
     p.add_argument("--no-captions", action="store_true", help="не вставлять субтитры")
     p.add_argument("--no-facecam", action="store_true", help="не искать лицо, не двигать стримера")
-    p.add_argument("--corner", default="br", choices=["br", "bl", "tr", "tl"],
+    p.add_argument("--corner", default="tr", choices=["br", "bl", "tr", "tl"],
                    help="угол для героя, по умолчанию правый нижний (br)")
     p.add_argument("--cam-size", type=int, default=340, help="размер «пузыря» с героем, px (по умолчанию 340)")
     p.add_argument("--look", default="chest", choices=["face", "chest", "full"],
