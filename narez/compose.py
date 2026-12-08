@@ -42,7 +42,15 @@ class Layout:
     gameplay_gap: int = 100      # зазор сверху/снизу в режиме fit
     gameplay_shift_x: int = 0
     gameplay_shift_y: int = -60
-    game_mode: str = "fit"       # fit — весь кадр целиком; fill — кроп под 9:16
+    game_mode: str = "fit"       # fit — верх = геймплей 9:16, низ = полоса со стримером и субтитрами
+    strip: bool = False          # низ кадра: полоса из исходника (стример + его субтитры)
+    strip_opacity: float = 0.70
+    strip_src_frac: float = 0.42  # какую долю нижней части исходника показываем в полосе
+
+    def strip_size(self, info: MediaInfo) -> tuple[int, int]:
+        """Размер полосы в готовом кадре: (ширина, высота)."""
+        src_h = max(120, int(round(info.height * self.strip_src_frac)))
+        return self.width, _even(src_h * self.width / info.width)
     hero_focus: tuple[float, float] | None = None   # куда наводить кроп (px исходника)
     wallpaper_blur: int = 24
     wallpaper_dark: float = 0.16
@@ -65,6 +73,12 @@ class Layout:
 
     def game_rect(self, info: MediaInfo) -> tuple[int, int, int, int]:
         """Куда встанет геймплей в режиме fit: (x, y, w, h) с пропорциями источника."""
+        if self.strip:
+            top_h = self.height - self.strip_size(info)[1]
+            scale = min(self.width / info.width, top_h / info.height)
+            w = _even(info.width * scale)
+            h = _even(info.height * scale)
+            return (self.width - w) // 2, 0, w, h
         max_w = self.width
         max_h = self.height - 2 * self.gameplay_gap
         scale = min(max_w / info.width, max_h / info.height)
@@ -76,17 +90,21 @@ class Layout:
         y = max(0, min(self.height - h, y))
         return x, y, w, h
 
-    def game_fill(self, info: MediaInfo) -> tuple[int, int, int, int]:
-        """Режим fill: масштаб «cover» и окно W×H внутри него.
+    def game_fill(self, info: MediaInfo) -> tuple[int, int, int, int, int, int]:
+        """Режим fill: масштаб «cover» и окно внутри него.
 
-        Возвращает (scaled_w, scaled_h, crop_x, crop_y) — всё в пикселях после масштаба.
+        Возвращает (scaled_w, scaled_h, crop_w, crop_h, crop_x, crop_y) в пикселях после
+        масштаба. Если включена полоса снизу, окно занимает только верх кадра над ней.
         """
-        k = max(self.width / info.width, self.height / info.height)
+        strip_h = self.strip_size(info)[1] if self.strip else 0
+        vis_h = self.height - strip_h
+        k = max(self.width / info.width, vis_h / info.height)
         sw, sh = _even(info.width * k), _even(info.height * k)
         fx, fy = self.hero_focus if self.hero_focus else (info.width / 2, info.height / 2)
         cx = max(0.0, min(float(sw - self.width), fx * k - self.width / 2))
-        cy = max(0.0, min(float(sh - self.height), fy * k - self.height / 2))
-        return sw, sh, int(round(cx / 2) * 2), int(round(cy / 2) * 2)
+        cy = max(0.0, min(float(sh - vis_h), fy * k - vis_h / 2))
+        return (sw, sh, self.width, _even(vis_h),
+                int(round(cx / 2) * 2), int(round(cy / 2) * 2))
 
 
 def _even(v: float) -> int:
@@ -193,10 +211,11 @@ def build_command(
     filters: list[str] = []
 
     # 0:v — исходник. Разветвляем: фон / геймплей / герой
-    if cam is not None:
-        filters.append("[0:v]split=3[bg][fgraw][herosrc]")
-    else:
-        filters.append("[0:v]split=2[bg][fgraw]")
+    parts = 3 if cam is not None else 2
+    if layout.strip:
+        parts += 1
+    labels = "[bg][fgraw]" + ("[herosrc]" if cam is not None else "") + ("[stripraw]" if layout.strip else "")
+    filters.append(f"[0:v]split={parts}{labels}")
 
     # фон: заполняем весь кадр, размываем, притемняем
     filters.append(
@@ -204,17 +223,31 @@ def build_command(
         f"gblur=sigma={layout.wallpaper_blur},eq=brightness=-{layout.wallpaper_dark}:"
         "saturation=0.75[bgv]"
     )
+    # полоса снизу: НИЖНЯЯ часть исходника (стример + его субтитры), на всю ширину
+    if layout.strip:
+        _sw, sh = layout.strip_size(info)
+        src_h = max(120, int(round(info.height * layout.strip_src_frac)))
+        filters.append(
+            f"[stripraw]crop={info.width}:{src_h}:0:{info.height - src_h},"
+            f"scale={W}:{sh}:flags=lanczos,setsar=1,format=yuva420p,"
+            f"colorchannelmixer=aa={layout.strip_opacity:.2f}[stripv]"
+        )
     # геймплей: либо целиком (fit), либо кроп под 9:16 с центром на действии (fill)
     if layout.game_mode == "fill":
-        sw, sh, cx, cy = layout.game_fill(info)
+        sw, sh, cw, ch, cx, cy = layout.game_fill(info)
         filters.append(
-            f"[fgraw]scale={sw}:{sh}:flags=lanczos,crop={W}:{H}:{cx}:{cy},setsar=1[fgv]"
+            f"[fgraw]scale={sw}:{sh}:flags=lanczos,crop={cw}:{ch}:{cx}:{cy},setsar=1[fgv]"
         )
         filters.append("[bgv][fgv]overlay=0:0:shortest=1[canvas]")
     else:
         filters.append(f"[fgraw]scale={gw}:{gh}:flags=lanczos,setsar=1[fgv]")
         filters.append(f"[bgv][fgv]overlay={gx}:{gy}:shortest=1[canvas]")
     last = "canvas"
+
+    if layout.strip:
+        _sw, sh2 = layout.strip_size(info)
+        filters.append(f"[{last}][stripv]overlay=0:{H - sh2}:format=auto[striped]")
+        last = "striped"
 
     if cam is not None:
         x0, y0, side, _ = cam

@@ -266,12 +266,24 @@ def test_build_command_without_facecam_or_subs(tmp_path):
 
 def test_game_fill_crops_to_vertical():
     layout = Layout(game_mode="fill", hero_focus=(1200.0, 500.0))
-    sw, sh, cx, cy = layout.game_fill(_info(1920, 1080))
+    sw, sh, cw, ch, cx, cy = layout.game_fill(_info(1920, 1080))
     assert sw == 3414 and sh == 1920          # cover: высота = 1920, ширина по пропорциям
+    assert (cw, ch) == (layout.width, layout.height)
     assert 0 <= cx <= sw - layout.width
     # фокус правее центра -> кроп сдвинут вправо
     layout2 = Layout(game_mode="fill", hero_focus=(600.0, 500.0))
-    assert layout2.game_fill(_info())[2] < cx
+    assert layout2.game_fill(_info())[4] < cx
+
+
+def test_game_fill_with_strip_leaves_room_for_strip():
+    info = _info(1280, 720)
+    layout = Layout(game_mode="fill", strip=True, strip_src_frac=0.46)
+    sw, sh, cw, ch, cx, cy = layout.game_fill(info)
+    strip_h = layout.strip_size(info)[1]
+    assert strip_h > 0
+    # геймплей занимает только верх кадра, снизу остаётся полоса
+    assert ch == layout.height - strip_h
+    assert sh >= ch and 0 <= cy <= sh - ch
 
 
 def test_focus_of_ignores_hero_area():

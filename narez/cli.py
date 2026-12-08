@@ -38,6 +38,8 @@ def _add_common(p: argparse.ArgumentParser) -> None:
                    help="отступ субтитров от низа кадра, px (по умолчанию 200)")
     p.add_argument("--captions-top", action="store_true",
                    help="поставить субтитры сверху (по умолчанию — внизу)")
+    p.add_argument("--layout", default="full", choices=["full", "strip"],
+                   help="full — 9:16 с геймплеем по центру; strip — полоса со стримером и субтитрами снизу")
     p.add_argument("--game", default="fit", choices=["fit", "fill"],
                    help="fit — геймплей целиком (по умолчанию); fill — кроп под 9:16 по центру действия")
     p.add_argument("--width", type=int, default=1080, help="ширина итогового видео (1080 = 9:16)")
@@ -100,6 +102,9 @@ def resolve_source(src: str) -> str:
         raise SystemExit(f"не удалось скачать видео:\n{proc.stderr[-800:]}")
     log(f"скачано: {path} ({human_size(os.path.getsize(path))})", "ok")
     return path
+
+
+LAYOUT_CAPTION_MARGIN = 330   # при --layout strip субтитры стоят над полосой
 
 
 def plan_clips(video_path: str, args) -> tuple[list, object, object, object]:
@@ -172,6 +177,7 @@ def cmd_run(args) -> int:
         captions_margin=args.captions_margin,
         captions_reserved=max(0, int(args.captions_margin * 1.6) + 200),
         game_mode=args.game,
+        strip=getattr(args, "layout", "full") == "strip",
     )
     face = video.face if video is not None else None
     if face is not None:
@@ -199,9 +205,10 @@ def cmd_run(args) -> int:
             if seg.available():
                 ass = os.path.join(out_dir, name.replace(".mp4", ".ass"))
                 style = CaptionStyle(font_size=args.font_size)
+                margin = LAYOUT_CAPTION_MARGIN if layout.strip else layout.captions_margin
                 build_ass(
                     seg, clip.duration, ass, style=style,
-                    margin_v=layout.captions_margin,
+                    margin_v=margin,
                     alignment=8 if args.captions_top else 2,
                     title=(_clip_title(seg) or clip.reason) if args.title else "",
                 )
